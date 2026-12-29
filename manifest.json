@@ -1,15 +1,22 @@
 {
   "id": "intervals_running",
   "name": "Intervals.icu Running Stats",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Year-to-date running distance, time, average pace and run count from your Intervals.icu account",
   "author": "Diogo",
   "icon": "footprints",
   "category": "data",
   "repository": "https://github.com/diogodh/fiestaboard-plugin--intervals-running",
+  "supports_triggers": true,
   "settings_schema": {
     "type": "object",
     "properties": {
+      "show_on_board": {
+        "type": "boolean",
+        "title": "Show on board",
+        "description": "Show the running stats on the board without creating a page. Turn it off and the board goes back to its normal page.",
+        "default": false
+      },
       "athlete_id": {
         "type": "string",
         "title": "Intervals.icu Athlete ID",
@@ -31,10 +38,18 @@
         "maximum": 86400
       }
     },
-    "required": ["athlete_id", "api_key"]
+    "required": [
+      "athlete_id",
+      "api_key"
+    ]
   },
   "variables": {
-    "simple": ["distance_km", "moving_time_hours", "avg_pace", "run_count"]
+    "simple": [
+      "distance_km",
+      "moving_time_hours",
+      "avg_pace",
+      "run_count"
+    ]
   },
   "max_lengths": {
     "distance_km": 6,

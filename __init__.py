@@ -19,12 +19,13 @@ individual value, not part of a rolling window.
 """
 
 import logging
+import time
 from datetime import date
 from typing import Any, Dict, List
 
 import requests
 
-from src.plugins.base import PluginBase, PluginResult
+from src.plugins.base import PluginBase, PluginResult, TriggerResult
 
 logger = logging.getLogger(__name__)
 
@@ -36,14 +37,33 @@ REQUEST_TIMEOUT = 15
 # on intervals.icu's own Totals page ("Run, Virtual Run").
 RUNNING_TYPES = {"Run", "VirtualRun"}
 
+PLUGIN_ID = "intervals_running"
+
+# Lowest documented priority tier (TriggerPriority.AMBIENT), so games and
+# alerts such as Hangman always win over the running stats.
+BOARD_PRIORITY = 10
+# How long "Change Page" keeps the stats off the board. Turning the setting
+# or the plugin off removes them at once, whatever this says.
+BOARD_SECONDS = 24 * 3600
+# Wait after a failed fetch before the board pass tries again.
+RETRY_SECONDS = 300
+
+# FiestaBoard colour tiles.
+RED, YELLOW, GREEN, BLUE = "{63}", "{65}", "{66}", "{67}"
+
 
 class IntervalsRunningPlugin(PluginBase):
     """Fetches and aggregates this year's running totals from Intervals.icu."""
 
+    # Class-level defaults: config changes can arrive while the base class is
+    # still initialising.
+    _trigger_id = f"{PLUGIN_ID}-board"
+    _retry_at = 0.0
+
     @property
     def plugin_id(self) -> str:
         """Return the plugin ID - must match manifest.json 'id' field."""
-        return "intervals_running"
+        return PLUGIN_ID
 
     def validate_config(self, config: Dict[str, Any]) -> List[str]:
         """Validate configuration. Return a list of error messages (empty if valid)."""
@@ -76,6 +96,66 @@ class IntervalsRunningPlugin(PluginBase):
         seconds_per_km = moving_time_seconds / distance_km
         minutes, seconds = divmod(int(round(seconds_per_km)), 60)
         return f"{minutes}:{seconds:02d}"
+
+    # -- showing the stats without a page ------------------------------------
+
+    @staticmethod
+    def board_lines(data: Dict[str, Any]) -> List[str]:
+        """The three rows shown on the board (made for a 15x3 Note)."""
+        time_text = str(data["moving_time_hours"])
+        runs = f"{data['run_count']}X"
+        # Every tile is one character wide, so both tiles and the space after
+        # the first take 3 of the 15 columns.
+        gap = " " * max(1, 15 - 3 - len(time_text) - len(runs))
+        return [
+            f"{BLUE} {data['distance_km']} KM",
+            f"{YELLOW} {time_text}{gap}{GREEN}{runs}",
+            f"{RED} {data['avg_pace']}/KM",
+        ]
+
+    def check_triggers(self) -> List[TriggerResult]:
+        """Keep the stats on the board while "Show on board" is on."""
+        if not self.config.get("show_on_board") or time.monotonic() < self._retry_at:
+            return []
+        result = self.get_data()
+        if not result.available or not result.data:
+            # Whatever is already on the board stays there meanwhile.
+            self._retry_at = time.monotonic() + RETRY_SECONDS
+            return []
+        return [
+            TriggerResult(
+                triggered=True,
+                trigger_id=self._trigger_id,
+                formatted_lines=self.board_lines(result.data),
+                priority=BOARD_PRIORITY,
+                duration_seconds=BOARD_SECONDS,
+                data=result.data,
+            )
+        ]
+
+    def _leave_board(self) -> None:
+        """Take the stats off the board now."""
+        try:
+            from src.triggers.service import get_trigger_service
+
+            get_trigger_service().dismiss_trigger(self._trigger_id, suppress=False)
+        except Exception:  # noqa: BLE001 - never block a settings change
+            logger.exception("Could not take the running stats off the board")
+        # A fresh id, so turning it on again works even after "Change Page".
+        self._trigger_id = f"{PLUGIN_ID}-board-{time.time_ns()}"
+
+    def on_config_change(
+        self, old_config: Dict[str, Any], new_config: Dict[str, Any]
+    ) -> None:
+        """Apply the "Show on board" switch immediately."""
+        self._retry_at = 0.0
+        if (old_config or {}).get("show_on_board") and not new_config.get("show_on_board"):
+            self._leave_board()
+
+    def cleanup(self) -> None:
+        """Called when the plugin is disabled or unloaded."""
+        self._retry_at = 0.0
+        self._leave_board()
 
     def fetch_data(self) -> PluginResult:
         """Fetch this year's activities and aggregate running totals."""

@@ -43,7 +43,18 @@ docs on session auth for the request.)
 3. Paste your **API Key** from step 1.
 4. (Optional) Adjust **Refresh Interval** — default is 1 hour.
 
-## 5. Use it on a page
+## 5. Show it on the board (no page needed)
+
+Turn on **Show on board** in the plugin's settings. The stats stay on the
+board until you turn it off or disable the plugin; the board then goes back
+to its normal page. Leave **Trigger page** empty to use the built-in layout.
+
+- Hangman and other higher-priority plugins still take over while active.
+- Nothing is shown during silence mode.
+- **Change Page** hides the stats for up to 24 hours. To bring them back
+  sooner, turn **Show on board** off and on again.
+
+## 6. Or use it on your own page
 
 Available template variables:
 

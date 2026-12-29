@@ -1,6 +1,7 @@
 """Tests for the Intervals.icu Running Stats plugin."""
 
 import json
+import re
 from datetime import date
 from pathlib import Path
 from unittest.mock import patch
@@ -247,3 +248,80 @@ class TestManifestConsistency:
             manifest = json.load(f)
         plugin = _make_plugin(plugin_module, sample_manifest)
         assert manifest["id"] == plugin.plugin_id
+
+
+class TestShowOnBoard:
+    """Runs against FiestaBoard's real trigger service."""
+
+    @pytest.fixture
+    def service(self, tmp_path, monkeypatch):
+        from src.triggers import service as trigger_module
+
+        svc = trigger_module.TriggerService(tmp_path / "dismissals.json")
+        monkeypatch.setattr(trigger_module, "_trigger_service", svc)
+        return svc
+
+    @pytest.fixture
+    def plugin(self, plugin_module, sample_manifest, sample_config, mock_response, service):
+        manifest = {**sample_manifest, "supports_triggers": True}
+        plugin = _make_plugin(plugin_module, manifest, {**sample_config, "show_on_board": True})
+        plugin.enabled = True
+        with patch.object(plugin_module.requests, "get") as mock_get:
+            mock_get.return_value = mock_response(ACTIVITIES_RESPONSE)
+            plugin.mock_get = mock_get
+            yield plugin
+
+    def test_layout_fits_the_note(self, plugin_module):
+        lines = plugin_module.IntervalsRunningPlugin.board_lines(
+            {"distance_km": "2467", "moving_time_hours": "226:55", "avg_pace": "5:31", "run_count": "246"}
+        )
+        assert lines == ["{67} 2467 KM", "{65} 226:55  {66}246X", "{63} 5:31/KM"]
+        assert all(len(re.sub(r"\{\d+\}", "#", line)) <= 15 for line in lines)
+
+    def test_off_by_default(self, plugin, service, sample_config):
+        plugin.config = sample_config
+        service.check_plugin_triggers(plugin)
+        assert service.get_active_trigger() is None
+
+    def test_shown_while_on_and_fetched_once(self, plugin, service):
+        for _ in range(3):
+            service.check_plugin_triggers(plugin)
+        assert service.get_active_trigger().formatted_lines[0] == "{67} 30 KM"
+        assert len(service.list_active_triggers()) == 1
+        assert plugin.mock_get.call_count == 1
+
+    def test_turning_the_switch_off_clears_it(self, plugin, service, sample_config):
+        service.check_plugin_triggers(plugin)
+        plugin.config = {**sample_config, "show_on_board": False}
+        service.check_plugin_triggers(plugin)
+        assert service.get_active_trigger() is None
+
+    def test_disabling_the_plugin_clears_it(self, plugin, service):
+        service.check_plugin_triggers(plugin)
+        plugin.enabled = False
+        service.check_plugin_triggers(plugin)
+        assert service.get_active_trigger() is None
+
+    def test_change_page_sticks_until_switched_on_again(self, plugin, service, sample_config):
+        service.check_plugin_triggers(plugin)
+        service.dismiss_active_for_user_override()
+        service.check_plugin_triggers(plugin)
+        assert service.get_active_trigger() is None
+        plugin.config = {**sample_config, "show_on_board": False}
+        plugin.config = {**sample_config, "show_on_board": True}
+        service.check_plugin_triggers(plugin)
+        assert service.get_active_trigger() is not None
+
+    def test_failed_fetch_waits_before_retrying(self, plugin, plugin_module, service):
+        plugin.mock_get.side_effect = plugin_module.requests.RequestException("down")
+        service.check_plugin_triggers(plugin)
+        service.check_plugin_triggers(plugin)
+        assert service.get_active_trigger() is None
+        assert plugin.mock_get.call_count == 1
+
+    def test_hangman_wins(self, plugin, service):
+        from src.plugins.base import TriggerResult
+
+        service.check_plugin_triggers(plugin)
+        service.activate_trigger("vestaboard_hangman", TriggerResult(True, "game", priority=80, duration_seconds=60))
+        assert service.get_active_trigger().plugin_id == "vestaboard_hangman"
